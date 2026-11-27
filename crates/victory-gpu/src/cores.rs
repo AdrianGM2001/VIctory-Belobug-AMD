@@ -222,7 +222,22 @@ pub(crate) fn settle() {
 /// slow ones stood idle.
 fn stage() -> u32 {
     static STAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *STAGE.get_or_init(|| std::env::var("VICTORY_FAST_CORES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2))
+    *STAGE.get_or_init(|| {
+        if let Some(n) = std::env::var("VICTORY_FAST_CORES").ok().and_then(|v| v.trim().parse().ok()) {
+            return n;
+        }
+        // On a processor with six fast cores or fewer (an i5-12600K and the
+        // like) pinning the submission's helpers to them as well (stage 2)
+        // oversubscribes the fast cores: more helper threads than fast threads
+        // share those cores, and the submitting thread, which is the wall, waits
+        // behind them. On such a processor only the threads a frame waits for
+        // are pinned (stage 1), and the memory-bound helpers use the slow cores
+        // too. On eight fast cores and up (the i9-12900K the measurements are
+        // of) the helpers fit, and stage 2 stays the default.
+        let sets = cpu_sets();
+        let fast = fast_of(&sets).len();
+        if fast > 0 && fast <= 12 { 1 } else { 2 }
+    })
 }
 
 /// Asks the system to run the calling thread, which a frame waits for, on
