@@ -170,7 +170,8 @@ pub(crate) fn cards() -> bool {
 /// local VRAM budget (`DXGI_QUERY_VIDEO_MEMORY_INFO.Budget`), in bytes.
 ///
 /// - Unknown (`None`, e.g. WARP) or `<= 12 GiB` (8–12 GB cards, whose WDDM
-///   budget is below 12 GiB): `(16, 512)` MiB, matching the 12 GB baseline.
+///   budget is below 12 GiB): `(4, 1024)` MiB, so more of the title's
+///   buffers stay on the card on 12 GB cards (RX 6750 XT and the like).
 /// - `> 12 GiB` and `< 20 GiB` (16 GB cards, whose WDDM budget is typically
 ///   ~13.5–15.2 GiB): `(4, 2048)` MiB.
 /// - `>= 20 GiB` (24–32+ GB cards): `(1, (budget_mb / 4).min(8192))` MiB,
@@ -184,7 +185,12 @@ fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
     const TWELVE_GIB_MB: u64 = 12 * 1024;
     const TWENTY_GIB_MB: u64 = 20 * 1024;
     if budget_mb <= TWELVE_GIB_MB {
-        (16, 512)
+        // 8-12 GB cards (RX 6750 XT and the like): put more of the title's
+        // buffers on the card (lower minimum, higher total) so their loads
+        // do not cross the bus, at the cost of up to ~1 GB of VRAM that the
+        // texture queue keeps room for (`card_room_kept`). Measured on
+        // 24 GB cards: card-resident copies cut skinning from ~50 to ~4.5 ms.
+        (4, 1024)
     } else if budget_mb < TWENTY_GIB_MB {
         (4, 2048)
     } else {
@@ -312,12 +318,19 @@ pub(crate) fn card_room_kept() -> u64 {
         return 0;
     }
     // Not more than such copies came to in any session, whatever they may
-    // come to: on a card of 24 GB a quarter of its budget was kept for them,
-    // 5 GB that never came (941 MB in 97 copies after fifteen minutes), and
-    // no texture was made any more with 5 GB of the card free (session
-    // play-1125-0127: 1,453 passes refused, the ground and people black).
-    const SEEN: u64 = 1 << 30;
-    card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
+    // come to. On 12 GB cards half of that is kept: their VRAM is the
+    // binding constraint and the texture queue needs the room more than the
+    // buffers do.
+    let seen: u64 = if crate::host::host()
+        .and_then(|h| h.video_memory())
+        .map(|[budget, ..]| budget <= 12 * 1024 * 1024 * 1024)
+        .unwrap_or(false)
+    {
+        1 << 29
+    } else {
+        1 << 30
+    };
+    card_limits().1.min(seen).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
 }
 
 /// The copies in the card's memory.
@@ -5750,11 +5763,11 @@ mod window_tests {
         const GIB: u64 = 1 << 30;
         const MIB: u64 = 1 << 20;
 
-        // Unknown (WARP / query failure) and <= 12 GiB keep the 12 GB baseline.
-        assert_eq!(default_card_limits_mb(None), (16, 512));
-        assert_eq!(default_card_limits_mb(Some(8 * GIB)), (16, 512));
-        assert_eq!(default_card_limits_mb(Some(11 * GIB)), (16, 512));
-        assert_eq!(default_card_limits_mb(Some(12 * GIB)), (16, 512));
+        // Unknown (WARP / query failure) and <= 12 GiB: the 12 GB tier.
+        assert_eq!(default_card_limits_mb(None), (4, 1024));
+        assert_eq!(default_card_limits_mb(Some(8 * GIB)), (4, 1024));
+        assert_eq!(default_card_limits_mb(Some(11 * GIB)), (4, 1024));
+        assert_eq!(default_card_limits_mb(Some(12 * GIB)), (4, 1024));
 
         // 16 GB tier (> 12 GiB, < 20 GiB), including WDDM budgets around 13.5–15 GiB.
         assert_eq!(default_card_limits_mb(Some(13 * GIB)), (4, 2048));
@@ -5772,7 +5785,7 @@ mod window_tests {
         assert_eq!(resolve_card_limits(Some(32 * GIB), Some(8), Some(4096)), (8 * MIB, 4096 * MIB));
         assert_eq!(resolve_card_limits(Some(12 * GIB), Some(0), Some(1024)), (MIB, 1024 * MIB));
         assert_eq!(resolve_card_limits(None, Some(u64::MAX), Some(u64::MAX)), (u64::MAX, u64::MAX));
-        assert_eq!(resolve_card_limits(None, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(None, None, None), (4 * MIB, 1024 * MIB));
     }
 
     /// An ask that may take any window takes the longest that holds all of

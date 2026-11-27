@@ -172,13 +172,21 @@ pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
     if budget == 0 {
         return (IDLE_MS, u64::MAX);
     }
-    let share = |percent: u64| budget / 100 * percent;
-    if used < share(85) {
-        (KEPT_MS, u64::MAX)
-    } else if used < share(93) {
-        (IDLE_MS, used - share(80))
+    // 12 GB cards (and smaller) evict a little sooner: their VRAM is the
+    // binding constraint, and holding idle textures for 5 minutes at 85 %
+    // left too little room for new ones in the runs on those cards.
+    let (high, mid, keep, trim) = if budget <= 12 * 1024 * 1024 * 1024 {
+        (80u64, 88u64, 75u64, 78u64)
     } else {
-        (SHORT_MS, used - share(84))
+        (85u64, 93u64, 80u64, 84u64)
+    };
+    let share = |percent: u64| budget / 100 * percent;
+    if used < share(high) {
+        (KEPT_MS, u64::MAX)
+    } else if used < share(mid) {
+        (IDLE_MS, used - share(keep))
+    } else {
+        (SHORT_MS, used - share(trim))
     }
 }
 
@@ -209,13 +217,19 @@ fn vram_idle_for(video_memory: Option<[u64; 4]>, keep: bool) -> u64 {
         return NORMAL_MS;
     }
     let used_pct = (u128::from(used) * 100) / u128::from(budget);
-    if used_pct >= 85 {
+    // 12 GB cards evict idle textures sooner (see vram_keep).
+    let (high, mid, long) = if budget <= 12 * 1024 * 1024 * 1024 {
+        (80u64, 70u64, 62u64)
+    } else {
+        (85u64, 75u64, 68u64)
+    };
+    if used_pct >= high {
         HIGH_MS
-    } else if used_pct >= 75 {
+    } else if used_pct >= mid {
         MODERATE_MS
     } else if !keep {
         NORMAL_MS
-    } else if used_pct >= 68 {
+    } else if used_pct >= long {
         LONG_MS
     } else {
         KEPT_MS
@@ -11399,15 +11413,15 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(keeps(Some([100, 75, 0, 0])), 2_500);
         assert_eq!(keeps(Some([100, 85, 0, 0])), 1_000);
         assert_eq!(keeps(None), 5_000);
-        // Normal (< 75%)
+        // Normal (< 70%)
         assert_eq!(vram_idle_ms(Some([10 * gib, 0, 0, 0])), 5_000);
-        assert_eq!(vram_idle_ms(Some([10 * gib, 7 * gib, 0, 0])), 5_000);
-        assert_eq!(vram_idle_ms(Some([100, 74, 0, 0])), 5_000);
-        // Moderate (75%..85%)
-        assert_eq!(vram_idle_ms(Some([100, 75, 0, 0])), 2_500);
-        assert_eq!(vram_idle_ms(Some([100, 84, 0, 0])), 2_500);
-        // High (>= 85%, including over-budget)
-        assert_eq!(vram_idle_ms(Some([100, 85, 0, 0])), 1_000);
+        assert_eq!(vram_idle_ms(Some([10 * gib, 6 * gib, 0, 0])), 5_000);
+        assert_eq!(vram_idle_ms(Some([100, 69, 0, 0])), 5_000);
+        // Moderate (70%..80%)
+        assert_eq!(vram_idle_ms(Some([100, 70, 0, 0])), 2_500);
+        assert_eq!(vram_idle_ms(Some([100, 79, 0, 0])), 2_500);
+        // High (>= 80%, including over-budget)
+        assert_eq!(vram_idle_ms(Some([100, 80, 0, 0])), 1_000);
         assert_eq!(vram_idle_ms(Some([10 * gib, 12 * gib, 0, 0])), 1_000);
         // Missing or zero budget falls back to normal
         assert_eq!(vram_idle_ms(None), 5_000);

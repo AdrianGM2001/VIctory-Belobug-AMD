@@ -971,7 +971,18 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // costs some 30 ms a frame this way.
     static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let every = *EVERY.get_or_init(|| {
-        std::env::var("VICTORY_UNWATCHED_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1)
+        if let Some(n) = std::env::var("VICTORY_UNWATCHED_FRAMES").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            return n.max(1);
+        }
+        // On 12 GB (and smaller) cards the heap-buffer pass costs ~30 ms a
+        // frame walking unwatched copies; letting them settle for two frames
+        // halves that, at the cost of possibly stale streamed geometry. Only
+        // on low-VRAM cards: 24 GB cards keep the every-frame rule.
+        let low_vram = crate::host::host()
+            .and_then(|h| h.video_memory())
+            .map(|[budget, ..]| budget <= 12 * 1024 * 1024 * 1024)
+            .unwrap_or(false);
+        if low_vram { 2 } else { 1 }
     });
     let mut found = Vec::with_capacity(spans.len());
     let mut next_unwatched = std::collections::HashMap::new();
