@@ -421,7 +421,10 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
 fn ram_idle_for(avail_phys: Option<u64>, keep: bool) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
     const KEPT_MS: u64 = 300_000;
-    if keep && avail_phys.is_some_and(|avail| avail >= 12 * GIB) {
+    // Eight GiB free is enough to keep system-RAM caches for five minutes on
+    // a 32 GB+ PC; twelve was too strict and let staging buffers be remade
+    // while there was room.
+    if keep && avail_phys.is_some_and(|avail| avail >= 8 * GIB) {
         return KEPT_MS;
     }
     const NORMAL_MS: u64 = 10_000;
@@ -968,6 +971,19 @@ pub(crate) fn host() -> Option<&'static Host> {
         }
     })
     .as_ref()
+}
+
+/// Whether the host adapter's local VRAM budget is 12 GiB or less: 8–12 GB
+/// cards (RX 6750 XT and the like), whose VRAM is the binding constraint and
+/// whose bus traffic the layer tries harder to keep on the card. `None` (no
+/// host, or a failed query) is not low.
+pub(crate) fn low_vram() -> bool {
+    static LOW: OnceLock<bool> = OnceLock::new();
+    *LOW.get_or_init(|| {
+        host()
+            .and_then(|h| h.video_memory())
+            .is_some_and(|[budget, ..]| budget > 0 && budget <= 12 * 1024 * 1024 * 1024)
+    })
 }
 
 fn create() -> windows::core::Result<Host> {
@@ -11408,8 +11424,8 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         let vram_idle_ms = |memory| super::vram_idle_for(memory, false);
         let keeps = |memory| super::vram_idle_for(memory, true);
         let gib = 1024 * 1024 * 1024;
-        assert_eq!(keeps(Some([100, 67, 0, 0])), 600_000);
-        assert_eq!(keeps(Some([100, 68, 0, 0])), 30_000);
+        assert_eq!(keeps(Some([100, 60, 0, 0])), 600_000);
+        assert_eq!(keeps(Some([100, 62, 0, 0])), 30_000);
         assert_eq!(keeps(Some([100, 75, 0, 0])), 2_500);
         assert_eq!(keeps(Some([100, 85, 0, 0])), 1_000);
         assert_eq!(keeps(None), 5_000);
@@ -11443,8 +11459,8 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     #[test]
     fn ram_idle_ms_scales_with_pressure() {
         let ram_idle_ms = |avail| super::ram_idle_for(avail, false);
-        assert_eq!(super::ram_idle_for(Some(12 << 30), true), 300_000);
-        assert_eq!(super::ram_idle_for(Some((12 << 30) - 1), true), 10_000);
+        assert_eq!(super::ram_idle_for(Some(8 << 30), true), 300_000);
+        assert_eq!(super::ram_idle_for(Some((8 << 30) - 1), true), 10_000);
         assert_eq!(super::ram_idle_for(None, true), 10_000);
         let gib = 1024 * 1024 * 1024;
         // Normal (>= 4 GiB)

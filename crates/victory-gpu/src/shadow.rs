@@ -179,7 +179,7 @@ pub(crate) fn cards() -> bool {
 ///   still leave headroom for textures and render targets.
 fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
     let Some(budget_bytes) = local_vram_budget else {
-        return (16, 512);
+        return (4, 1024);
     };
     let budget_mb = budget_bytes >> 20;
     const TWELVE_GIB_MB: u64 = 12 * 1024;
@@ -217,7 +217,7 @@ fn resolve_card_limits(
 /// most bytes of such copies (their "before" twins not counted: a copy
 /// shaders write takes its size twice), both in bytes:
 /// `VICTORY_CARD_BUFFERS_MIN_MB` and `VICTORY_CARD_BUFFERS_MB`.
-/// Defaults scale with the adapter's local VRAM budget (16 MiB / 512 MiB on
+/// Defaults scale with the adapter's local VRAM budget (4 MiB / 1024 MiB on
 /// `<= 12 GiB` budgets, 4 MiB / 2048 MiB on 16 GB cards, 1 MiB / up to 8192 MiB
 /// on `>= 20 GiB` budgets), and explicit env vars always override.
 fn card_limits() -> (u64, u64) {
@@ -321,15 +321,7 @@ pub(crate) fn card_room_kept() -> u64 {
     // come to. On 12 GB cards half of that is kept: their VRAM is the
     // binding constraint and the texture queue needs the room more than the
     // buffers do.
-    let seen: u64 = if crate::host::host()
-        .and_then(|h| h.video_memory())
-        .map(|[budget, ..]| budget <= 12 * 1024 * 1024 * 1024)
-        .unwrap_or(false)
-    {
-        1 << 29
-    } else {
-        1 << 30
-    };
+    let seen: u64 = if crate::host::low_vram() { 1 << 29 } else { 1 << 30 };
     card_limits().1.min(seen).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
 }
 
@@ -424,8 +416,16 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     // them, so the card's use stays where it was and the textures' share
     // shrinks by the copies' bytes, at most `card_limits`' second number.
     // (With `card_room_kept_on` the texture queue kept this copy's room
-    // free, and the copy may go up to the queue's own line.)
-    let hundredths = if card_room_kept_on() { 97 } else { 80 };
+    // free, and the copy may go up to the queue's own line. On 12 GB cards
+    // whose textures take memory level by level (`VICTORY_LEVELS_ON_DEMAND`)
+    // the texture share is smaller, so buffers may use more of the card.)
+    let hundredths = if card_room_kept_on() {
+        97
+    } else if crate::host::low_vram() && crate::tiles::wanted() {
+        90
+    } else {
+        80
+    };
     if let Some([budget, used, ..]) = host.video_memory()
         && used + size > budget / 100 * hundredths
     {

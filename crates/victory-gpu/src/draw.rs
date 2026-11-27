@@ -582,6 +582,26 @@ pub(crate) static HEAP_SPLIT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// Passes after which every buffer slot of the heap was looked at again.
 const HEAP_ROUND: u64 = 16;
 
+/// [`HEAP_ROUND`] for this card: on 12 GB cards (and smaller) twice as many
+/// parts, so each pass looks at half as many slots and costs less on the
+/// frame's critical thread; each slot is then looked at every 32 frames
+/// instead of every 16. `VICTORY_HEAP_ROUND` overrides it (8, 16, 32 or 64).
+fn heap_round() -> u64 {
+    static ROUND: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ROUND.get_or_init(|| {
+        if let Some(n) = std::env::var("VICTORY_HEAP_ROUND")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            return match n {
+                8 | 16 | 32 | 64 => n,
+                _ => HEAP_ROUND,
+            };
+        }
+        if crate::host::low_vram() { 32 } else { HEAP_ROUND }
+    })
+}
+
 /// Whether the slots looked at again for no write are a part of them at
 /// every pass, each slot at every sixteenth (`VICTORY_HEAP_SPREAD=0`: all of
 /// them at every sixteenth pass, as before).
@@ -867,15 +887,21 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let mut kept = host.buffer_sweep.lock().unwrap_or_else(|e| e.into_inner());
     let BufferSweep { passes, ranges, unwatched } = &mut *kept;
     let changed = host.buffer_changes();
-    let all = *passes == 0 || (*passes % HEAP_ROUND == 0 && !heap_spread());
+    let round = heap_round();
+    let all = *passes == 0 || (*passes % round == 0 && !heap_spread());
     let slots = if all {
         ranges.0.clear();
         host.buffer_slots()
     } else if heap_spread() {
         // The written ones, and this pass's part of the others.
-        let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
+        let (part, parts) = ((*passes % round) as u32, round as u32);
         ranges.forget_part(part, parts);
-        let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
+        let mut slots = match round {
+            8 => host.buffer_slots_of::<8>(part),
+            32 => host.buffer_slots_of::<32>(part),
+            64 => host.buffer_slots_of::<64>(part),
+            _ => host.buffer_slots_of::<16>(part),
+        };
         slots.extend(changed);
         slots
     } else {

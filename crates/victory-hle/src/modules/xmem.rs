@@ -1434,10 +1434,22 @@ fn asked_threads() -> Option<usize> {
     static ASKED: LazyLock<Option<usize>> = LazyLock::new(|| {
         match std::env::var("VICTORY_MAP_THREADS") {
             Ok(v) if v.trim() == "auto" => None,
-            v => Some(v.ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8).clamp(1, 32)),
+            v => Some(
+                v.ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or_else(default_map_threads)
+                    .clamp(1, 32),
+            ),
         }
     });
     *ASKED
+}
+
+/// Threads that map pages when `VICTORY_MAP_THREADS` says nothing: the
+/// logical processors, at most eight. A 4- or 6-core PC no longer starts
+/// eight mapping threads that then stand in the same lock.
+fn default_map_threads() -> usize {
+    std::thread::available_parallelism().map_or(8, |n| n.get()).clamp(1, 8)
 }
 
 /// Of the window under way: when it began, the nanoseconds spent mapping in
