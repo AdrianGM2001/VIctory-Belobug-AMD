@@ -219,9 +219,9 @@ fn vram_idle_for(video_memory: Option<[u64; 4]>, keep: bool) -> u64 {
     let used_pct = (u128::from(used) * 100) / u128::from(budget);
     // 12 GB cards evict idle textures sooner (see vram_keep).
     let (high, mid, long) = if budget <= 12 * 1024 * 1024 * 1024 {
-        (80u64, 70u64, 62u64)
+        (80u128, 70u128, 62u128)
     } else {
-        (85u64, 75u64, 68u64)
+        (85u128, 75u128, 68u128)
     };
     if used_pct >= high {
         HIGH_MS

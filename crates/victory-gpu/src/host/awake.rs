@@ -135,14 +135,13 @@ fn run(device: &ID3D12Device, wanted: &dyn Fn() -> bool, stop: &AtomicBool) -> w
             },
             ..Default::default()
         })?;
-        // Low: the keep-alive counts only fill the card's idle stretches.
-        // At normal priority it was the queue that Task Manager showed at
-        // 100 % while the title's own work used half the card, and it took
-        // power and wave slots from the submissions it was meant to hide
-        // behind (12 GB cards are close to their power limit).
+        // NORMAL: D3D12 has no "low" queue priority (only NORMAL, HIGH and
+        // GLOBAL_REALTIME), so the keep-alive cannot be made to yield that
+        // way. It stays a tiny load (one or two wave slots) and is turned
+        // off with `VICTORY_CARD_AWAKE=0` when it is not wanted.
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
-            Priority: D3D12_COMMAND_QUEUE_PRIORITY_LOW.0,
+            Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
             ..Default::default()
         })?;
         let mut sum: Option<ID3D12Resource> = None;
